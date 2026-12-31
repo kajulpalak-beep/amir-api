@@ -22,10 +22,13 @@ GET /api/info?url=<youtube link>
 GET /api/download?url=<youtube link>&1080   (also &720 &480 &360 &240 &144)
     -> MP4 video WITH audio, merged server-side by snapyt
     &audio  -> best M4A audio track
-    &opus   -> best Opus audio track
+    &opus   -> best Opus audio track (in a .webm file)
     &best   -> highest available quality
     &proxy=1 -> force streaming through this server instead of 302 redirect
 ```
+
+Direct streams (audio, &raw=1) come from snapyt's worker servers, with the main
+site as fallback.
 
 Large files (720p/1080p) return a 302 redirect to snapyt's signed download URL
 (IP-independent), so the transfer runs at full speed straight from snapyt.

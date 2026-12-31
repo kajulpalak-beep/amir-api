@@ -165,7 +165,8 @@ export async function curlToFile(
   const stat = await fsp.stat(outPath).catch(() => null);
   const sizeBytes = stat ? stat.size : 0;
 
-  if (status === 403 || status === 503 || code === 0 && sizeBytes === 0 && status >= 400) {
+  // any error status means the body is an error page, never the media file
+  if (status >= 400) {
     throw new Error(`snapyt stream HTTP ${status || code}`);
   }
   if (sizeBytes === 0) throw new Error(`snapyt stream empty (curl exit ${code})`);
