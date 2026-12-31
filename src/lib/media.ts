@@ -13,8 +13,8 @@ import fsp from 'fs/promises';
 import os from 'os';
 import path from 'path';
 import type { SnapytFormat, SnapytPreview } from './snapyt';
-import { startMux, pollMux, pickAudioFormat } from './snapyt';
-import { curlToFile } from './http';
+import { startMux, pollMux, pickAudioFormat, streamUrls } from './snapyt';
+import { curlToFile, type CurlFileResult } from './http';
 
 const TMP_DIR = path.join(os.tmpdir(), 'snapgrab');
 fsp.mkdir(TMP_DIR, { recursive: true }).catch(() => {});
@@ -141,13 +141,24 @@ export async function fetchToTemp(
   preview: SnapytPreview,
   format: SnapytFormat,
   refresh: boolean,
-): Promise<PreparedFile & { stream: ReadableStream<Uint8Array> }> {
-  const url = forceStreamUrl(format, refresh);
+): Promise<PreparedFile & { ext: string; stream: ReadableStream<Uint8Array> }> {
   const out = tmpPath(format.ext || 'bin');
-  const res = await curlToFile(url, out, {
-    timeoutSec: 300,
-    headers: { Referer: 'https://www.snapyt.app/video-preview/' },
-  });
+  let res: CurlFileResult | null = null;
+  let lastErr: unknown;
+  for (const url of streamUrls(preview, format, refresh)) {
+    try {
+      res = await curlToFile(url, out, {
+        timeoutSec: 300,
+        headers: { Referer: 'https://www.snapyt.app/video-preview/' },
+      });
+      break;
+    } catch (e) {
+      lastErr = e;
+      await fsp.unlink(out).catch(() => {});
+    }
+  }
+  if (!res) throw lastErr;
+  const ext = res.contentType.includes('audio/webm') ? 'webm' : format.ext;
   const fs = await import('fs');
   const { Readable } = await import('stream');
   const stream = Readable.toWeb(
@@ -156,17 +167,11 @@ export async function fetchToTemp(
   return {
     filePath: res.filePath,
     sizeBytes: res.sizeBytes,
-    contentType: guessContentType(format),
+    ext,
+    contentType: ext === 'webm' && format.kind === 'audio-only' ? 'audio/webm' : guessContentType(format),
     cleanup: () => cleanupLater(res.filePath),
     stream,
   };
-}
-
-function forceStreamUrl(format: SnapytFormat, refresh: boolean): string {
-  let u = format.forceUrl || format.directUrl;
-  if (!/[?&]stream=1/.test(u)) u += (u.includes('?') ? '&' : '?') + 'stream=1';
-  if (refresh) u += '&refresh=1';
-  return u;
 }
 
 function guessContentType(format: SnapytFormat): string {

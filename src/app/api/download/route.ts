@@ -114,7 +114,7 @@ export async function GET(req: NextRequest) {
     } catch (e) {
       const msg = e instanceof Error ? e.message : 'Download failed';
       // expired upstream metadata -> force re-resolve once and retry
-      if (!/HTTP 4\d\d|expired|no longer/i.test(msg)) throw e;
+      if (!/stream HTTP [45]\d\d|HTTP 4\d\d|expired|no longer/i.test(msg)) throw e;
       preview = await resolvePreview(url, { force: true });
       choice = resolveQuality(preview, sp);
       if (!choice?.format || choice.mp3Requested) throw e;
@@ -172,7 +172,7 @@ async function deliver(preview: SnapytPreview, choice: QualityChoice, forceProxy
   file.cleanup();
   const name =
     format.kind === 'audio-only'
-      ? `${base} audio.${format.ext}`
+      ? `${base} audio.${file.ext}`
       : videoOnly
         ? `${base} ${choice.quality}p video-only.${format.ext}`
         : `${base} ${choice.quality}p.${format.ext}`;

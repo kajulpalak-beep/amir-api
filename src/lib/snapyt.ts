@@ -66,8 +66,17 @@ export interface SnapytPreview {
   /** optional dedicated merge host (VD_HOSTS.merge) + its signed ticket */
   muxHostUrl: string;
   muxHostVt: string;
+  /** worker hosts for direct streams, by snapyt's download type (VD_HOSTS) */
+  streamHosts: StreamHosts;
   resolvedAt: number;
 }
+
+interface WorkerHost {
+  u: string;
+  vt: string;
+}
+
+export type StreamHosts = Partial<Record<'audio' | 'single' | 'big_file', WorkerHost>>;
 
 export interface MuxJob {
   jobId: string;
@@ -277,22 +286,15 @@ export function parsePreviewHtml(html: string, videoId: string, sourceUrl: strin
   const muxAdmin = muxAttr('admin') || AJAX_URL;
   const muxPid = muxAttr('pid') || pid || (full ? full[1] : '');
   const muxNonce = muxAttr('nonce');
-  let muxHostUrl = '';
-  let muxHostVt = '';
+  let hosts: StreamHosts & { merge?: WorkerHost } = {};
   try {
     const hostsRaw = /var VD_HOSTS = (\{.*?\});/i.exec(html)?.[1];
-    if (hostsRaw) {
-      const hosts = JSON.parse(hostsRaw.replace(/\\\//g, '/')) as {
-        merge?: { u?: string; vt?: string } | null;
-      };
-      if (hosts.merge?.u) {
-        muxHostUrl = hosts.merge.u;
-        muxHostVt = hosts.merge.vt || '';
-      }
-    }
+    if (hostsRaw) hosts = JSON.parse(hostsRaw.replace(/\\\//g, '/')) || {};
   } catch {
-    /* no worker host info — the main site runs the job */
+    /* no worker host info — the main site handles everything */
   }
+  const muxHostUrl = hosts.merge?.u || '';
+  const muxHostVt = hosts.merge?.vt || '';
 
   return {
     videoId,
@@ -307,6 +309,7 @@ export function parsePreviewHtml(html: string, videoId: string, sourceUrl: strin
     muxNonce,
     muxHostUrl,
     muxHostVt,
+    streamHosts: hosts,
     resolvedAt: Date.now(),
   };
 }
@@ -395,15 +398,36 @@ export async function resolvePreview(
 /* Download URL builders                                               */
 /* ------------------------------------------------------------------ */
 
+/** snapyt's own size cut-off between its "single" and "big_file" servers */
+const BIG_FILE_BYTES = 50 * 1024 * 1024;
+
 /**
- * Server-side stream URL for a format. `refresh` asks snapyt to re-resolve
- * fresh upstream metadata first (self-healing for expired googlevideo urls).
+ * Server-side stream URLs for a format, in the order to try them.
+ *
+ * snapyt hands direct streams to worker servers (VD_HOSTS) and its main site
+ * answers them with HTTP 503, so the worker link comes first: the same
+ * force-download query on the worker's address plus its signed `vt` ticket.
+ * The main-site link stays as the fallback. `refresh` asks snapyt to
+ * re-resolve upstream metadata first (heals expired googlevideo urls).
  */
-export function forceStreamUrl(format: SnapytFormat, refresh = false): string {
-  let u = format.forceUrl || format.directUrl;
-  if (!/[?&]stream=1/.test(u)) u += (u.includes('?') ? '&' : '?') + 'stream=1';
-  if (refresh) u += '&refresh=1';
-  return u;
+export function streamUrls(preview: SnapytPreview, format: SnapytFormat, refresh = false): string[] {
+  const main = new URL(format.forceUrl || format.directUrl);
+  main.searchParams.set('stream', '1');
+  if (refresh) main.searchParams.set('refresh', '1');
+
+  const type =
+    format.kind === 'audio-only'
+      ? 'audio'
+      : (format.bytes ?? 0) > BIG_FILE_BYTES
+        ? 'big_file'
+        : 'single';
+  const host = preview.streamHosts[type];
+  if (!format.forceUrl || !host?.u) return [main.toString()];
+
+  const worker = new URL(host.u);
+  worker.search = main.search;
+  worker.searchParams.set('vt', host.vt);
+  return [worker.toString(), main.toString()];
 }
 
 /** pick the best audio format for merging (prefer m4a for mp4, opus for webm) */
